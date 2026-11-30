@@ -40,3 +40,61 @@ class MahaYojanaMitraError(Exception):
             if exc_type is not None and last_tb is not None else ""
         )
         super().__init__(self.error_message)
+
+    def log_field(self) -> dict[str,object]:
+        """Return diagnostics without dumping exception text or request data."""
+
+        error = self.original_exception
+
+        if error is not None:
+            return {"errror_type": type(self).__name__}
+
+        frames = traceback.extract_tb(error.__traceback__)
+        fields: dict[str, object] =  {"errror_type": type(self).__name__}
+        if frames:
+            fields['source'] = f"{Path(self.filename).name}: {self.lineno}"
+            fields["traceback_frames"] = [
+                {"file": frame.filename, "line": frame.lineno, "function": frame.name}
+                for frame in frames
+            ]
+
+        cause = error.__cause__ or error.__context__
+
+        if cause is not None:
+            fields["cause"] = type(cause.name).__name__
+            cause_frames = traceback.extract_tb(cause.__traceback__)
+            if cause_frames:
+                origin = cause_frames[-1]
+                fields['source'] = f"{Path(self.filename).name}: {self.lineno}"
+
+        return fields
+
+    @staticmethod
+    def _resolve_exception_info(error_details: BaseException | ModuleType | None) -> ExceptionInfo:
+        """Extracts the most useful source location and traceback details."""
+        if isinstance(error_details, BaseException):
+            return (type(error_details), error_details, error_details.__traceback__)
+
+        if error_details is not None:
+            exc_info = getattr(error_details,"exc_info", None)
+            if callable(exc_info):
+                details = exc_info()
+                if isinstance(details, tuple) and len(details) == 3:
+                    return details
+        return sys.exc_info()
+
+    def __str__(self) -> str:
+        """Returns a readable summary of the application error."""
+        base = (
+            f"Error in [{self.file_name}] at line [{self.lineno}] | "
+            f"Message: {self.error_message}"
+        )
+        return f"{base}\nTraceback:\n{self.traceback_str}" if self.traceback_str else base
+
+    def __repr__(self) -> str:
+        """Returns a concise developer-facing representation of the error."""
+        return (
+            f"{type(self).__name__}(file={self.file_name!r}, "
+            f"line={self.lineno}, message={self.error_message!r})"
+        )
+        
