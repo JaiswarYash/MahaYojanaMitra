@@ -97,4 +97,3 @@ class MahaYojanaMitraError(Exception):
             f"{type(self).__name__}(file={self.file_name!r}, "
             f"line={self.lineno}, message={self.error_message!r})"
         )
-        
