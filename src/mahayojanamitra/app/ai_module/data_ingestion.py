@@ -29,3 +29,11 @@ class Embedder(Protocol):
     def embed_query(self, text: str) -> list[float]:
         """Creates an embedding vector for one search query."""
         ...
+class HuggingFaceCreditsUnavailable(HTTPException):
+    """Signals that hosted Hugging Face embedding credits are unavailable."""
+    def __init__(self):
+        """Initializes HuggingFaceCreditsUnavailable and stores its dependencies, settings, and runtime state."""
+        super().__init__(503, "Hugging Face embedding credits are unavailable. Load the documents in a new session to use local embeddings.")
+
+class LocalHuggingFaceEmbeddings:
+    pass
