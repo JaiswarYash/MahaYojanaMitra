@@ -205,3 +205,11 @@ def parse_document(filename:str, content:bytes, settings:Settings) -> ParsedDocu
                     raise HTTPException(422, "Password protected files are not supported.")
                 if len(pdf) > settings.max_pages:
                     raise HTTPException(status_code=422, detail="pdf file page exceed max page limit.")
+                pages = []
+                extracted_chars = 0
+                for number, page in enumerate(pdf, start=1):
+                    text = (page.get_text("text") or "").strip()
+                    extracted_chars += len(text)
+                    if extracted_chars > settings.max_extracted_chars:
+                        raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
+                    pages.append(Page(number, text))
