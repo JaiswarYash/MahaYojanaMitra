@@ -143,7 +143,7 @@ def make_embedder(settings: Settings) -> Embedder:
         google_api_key=settings.google_api_key,
     )
 
-
+# validation
 @dataclass(frozen=True)
 class Page:
     """Extracted text and number for one source page."""
@@ -187,13 +187,14 @@ def validate_file_type(name: str, content: bytes) -> str:
         raise HTTPException(status_code=400, detail="Document is empty.")
     return extension
 
+# parse document
 def parse_document(filename:str, content:bytes, settings:Settings) -> ParsedDocument:
     name = read_upload_bytes(filename)
     extension = validate_file_type(name, content)
     if len(content) > settings.max_upload_mb*1024 *1024:
         raise HTTPException(status_code=413, detail="File too large")
 
-    pages: list[page]
+    pages: list[Page]
 
     try:
         if extension == ".pdf":
@@ -213,3 +214,61 @@ def parse_document(filename:str, content:bytes, settings:Settings) -> ParsedDocu
                     if extracted_chars > settings.max_extracted_chars:
                         raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
                     pages.append(Page(number, text))
+        elif extension == ".docx":
+            if zipfile.is_zipfile(io.BytesIO(content)):
+                raise HTTPException(422, "The file is not a valid DOCX archive.")
+            with zipfile.ZipFile(io.BytesIO(content)) as z:
+                if "word/document.xml" not in z.namelist():
+                    raise HTTPException(422, "The DOCX archive is missing its document content.")
+                if sum(m.file_size for m in z.infolist()) > settings.max_upload_mb * 1024 * 1024 * 5:
+                    raise HTTPException(422, "The DOCX archive exceeds the size limit after extraction.")
+                import docx2txt
+                with tempfile.TemporaryDirectory as temp:
+                    path = Path(temp) /"input.docx"
+                    path.write_bytes(content)
+                    pages = [page(1, docx2txt.process(str(path)).strip())]
+        else:
+            text = content.decode("utf-8-sig")
+            if "x00" in text:
+                raise HTTPException(422, "The TXT file contains binary data.")
+            pages = [page(1, text.strip())]
+    except (ValueError,RuntimeError,OSError,zipfile.BadZipFile) as exc:
+        detail = f"Could not read the {extension} file. Check that it opens correctly."
+        if extension == ".txt" and isinstance(exc, UnicodeError):
+            detail = "The TXT file could not be decoded. Save it as UTF-8 and try again."
+        raise HTTPException(422, detail) from exc
+    if not any(page.text for page in pages):
+        raise HTTPException(status_code=422, detail="No extractable text; scanned PDF needs OCR")
+    if sum(len(page.text) for page in pages) > settings.max_extracted_chars:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Extracted text exceeds {settings.max_extracted_chars:,} characters",
+        )
+    return ParsedDocument(filename=name, content=content, pages=pages)
+
+# page chunks
+def chunk_pages(doc: ParsedDocument, chunk_size: int, overlap: int) -> list[dict]:
+    """Splits text into overlapping chunks while retaining page references."""
+    chunks: list[dict] = []
+    for page in doc.pages:
+        text = page.text
+        if not text:
+            continue
+        start = 0
+        while start < len(text):
+            end = min(start+chunk_size, len(text))
+
+            if end < len(text):
+                boundary = text.rfind(" ", max(start+chunk_size//2, end))
+
+                if boundary > start:
+                    end = boundary
+            piece = text[start:end].strip()
+            if piece:
+                chunks.append({"document": doc.filename, "page": page.number, "text": piece})
+            if end >= len(text):
+                break
+            start = max(start + 1, end - overlap)
+    return chunks
+
+# ingestion
