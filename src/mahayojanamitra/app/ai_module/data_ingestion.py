@@ -272,3 +272,73 @@ def chunk_pages(doc: ParsedDocument, chunk_size: int, overlap: int) -> list[dict
     return chunks
 
 # ingestion
+class DocumentingestionService:
+    def __init__(self, settings: Settings):
+        """Initializes DocumentIngestionService and stores its dependencies, settings, and runtime state."""
+        self.settings = settings
+
+    def dataset_file(self) -> list[dict]:
+        dataset_dir = self.settings.dataset_dir
+
+        if not dataset_dir.is_dir:
+            raise HTTPException(status_code=404, detail="Dataset folder is not available")
+        files = sorted(path
+                 for path in dataset_dir.rglob("*")
+                 if path.is_file() and path.suffix.lower() in SUPPORTED
+                 )
+        if not files:
+            raise HTTPException(
+                status_code=404,
+                detail="No PDF, DOCX, or TXT files found in the dataset folder",
+            )
+        if len(files) > self.setting.max_dataset_files:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Dataset contains more than {self.settings.max_dataset_files} supported files",
+                )
+        return files
+
+    def dataset_snapshot(self) -> tuple[str, set[tuple[str, str]]]:
+
+        entries = []
+        documents = set()
+        limit = self.settings.max_analysis_file_mb*1024*1024
+
+        for path in self.dataset_files():
+            relative_path = path.relative_to(self.settings.dataset_dir).as_posix()
+            try:
+                stat = path.stat()
+
+                if stat.st_size > limit:
+                    entries.append(relative_path,"oversized", stat.st_size, stat.st_mtime_ns)
+                    continue
+                with path.open("rb") as file:
+                    digest = hashlib.file_digest(file, "sha256").hexdigest()
+            except OSError:
+                entries.append((relative_path, "unreadable"))
+                continue
+            entries.append((relative_path, digest))
+            documents.add((path.name, digest))
+
+        profile = (
+            self.settings.chunk_size,
+            self.settings.chunk_overlap,
+            self.settings.max_dataset_file_mb,
+            self.settings.max_dataset_pages,
+            self.settings.max_dataset_extracted_chars,
+        )
+        key = hashlib.sha256(json.dump([profile, entries]).encode()).hexdigest()
+        return key, documents
+
+    def load_dataset(self) -> tuple[list[ParsedDocument], list[dict[str, str]], int]:
+        """Parses dataset files and records any skipped files."""
+        dataset_dir = self.settings.dataset_dir
+        files = self.dataset_file()
+        logger.info("found the dataset file", message="Found files in the server dataset. Reading them for indexing.", files=len(files))
+
+        dataset_setting = replace(
+            self.settings,
+            max_upload_mb=self.settings.max_dataset_file_mb,
+            max_pages = self.settings.max_dataset_pages,
+            max_dataset_extracted_chars = self.settings.max_dataset_extracted_chars
+        )
