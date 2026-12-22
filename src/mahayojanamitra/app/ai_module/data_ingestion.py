@@ -188,7 +188,7 @@ def validate_file_type(name: str, content: bytes) -> str:
     return extension
 
 # parse document
-def parse_document(filename:str, content:bytes, settings:Settings) -> ParsedDocument:
+def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocument:
     name = read_upload_bytes(filename)
     extension = validate_file_type(name, content)
     if len(content) > settings.max_upload_mb*1024 *1024:
@@ -336,9 +336,28 @@ class DocumentingestionService:
         files = self.dataset_file()
         logger.info("found the dataset file", message="Found files in the server dataset. Reading them for indexing.", files=len(files))
 
-        dataset_setting = replace(
+        dataset_settings = replace(
             self.settings,
             max_upload_mb=self.settings.max_dataset_file_mb,
             max_pages = self.settings.max_dataset_pages,
             max_dataset_extracted_chars = self.settings.max_dataset_extracted_chars
         )
+        document: tuple[list[ParsedDocument]] = []
+        skipped: list[dict[str, str]] = []
+
+        for path in files:
+            relative_name = path.relative_to(dataset_dir).as_posix()
+            try:
+                if path.stat().st_size > self.settings.max_dataset_file_mb * 1024 * 1024:
+                    raise HTTPException(status_code=413,
+                        detail=f"File exceeds {dataset_settings.max_upload_mb} MB",)
+                document.append(parse_bytes(path.name, path.read_bytes(), dataset_settings))
+            except (HTTPException, OSError) as exc:
+                detail = exc.detail if isinstance(exc, HTTPException) else "could not read the files"
+                skipped.append({"file":relative_name, "reason":str(detail)})
+                logger.warning("dataset_file_skipped", message="Skipped a server dataset file.", file=relative_name, reason=detail)
+
+        if not document:
+            raise HTTPException(status_code=422, detail="Dataset files were found, but none could be proces")
+
+        return document, skipped, len(files)
