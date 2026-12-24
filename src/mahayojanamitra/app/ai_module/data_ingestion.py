@@ -17,8 +17,8 @@ from typing import Protocol
 from fastapi import HTTPException, UploadFile
 from structlog import get_logger
 
-from src.mahayojanamitra.app.config.config import Settings
-from src.mahayojanamitra.app.utils.custom_logger import LOGGER_NAME
+from mahayojanamitra.app.utils.custom_logger import LOGGER_NAME
+from mahayojanamitra.app.config.config import Settings
 
 SUPPORTED = {".pdf", ".docx", ".txt", ".html", ".htm"}
 LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
