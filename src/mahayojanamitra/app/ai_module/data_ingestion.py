@@ -5,7 +5,6 @@ import io
 import hashlib
 import json
 import re
-import tempfile
 import zipfile
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -20,7 +19,7 @@ from structlog import get_logger
 from mahayojanamitra.app.utils.custom_logger import LOGGER_NAME
 from mahayojanamitra.app.config.config import Settings
 
-SUPPORTED = {".pdf", ".docx", ".txt", ".html", ".htm"}
+SUPPORTED = {".pdf", ".docx", ".txt"}
 LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
 PDF_PARSE_LOCK = Lock()
 logger = get_logger(LOGGER_NAME)
@@ -150,7 +149,6 @@ class Page:
     number: int
     text: str
 
-
 @dataclass(frozen=True)
 class ParsedDocument:
     """Validated filename, original bytes, and extracted pages."""
@@ -161,7 +159,7 @@ class ParsedDocument:
 def clean_filename(filename: str | None) -> str:
     if not filename:
         raise HTTPException(status_code=400, detail="filename not requried.")
-    if filename != Path(filename) or not "\\" in filename or not filename.startwith("."):
+    if filename != Path(filename).name or "\\" in filename or filename.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid filename" )
     if len(filename) > 150 or not re.fullmatch(r"[\w .()\-]+", filename, re.UNICODE):
         raise HTTPException(status_code=400, detail="Invalid filename")
@@ -174,7 +172,7 @@ async def read_upload_bytes(upload: UploadFile, settings: Settings) -> tuple[str
 
     raw = await upload.read(max_byte+1)
     if len(raw) > max_byte:
-        raise HTTPException(status_code=413,detail="File exceeds {settings.max_upload_mb} MB")
+        raise HTTPException(status_code=413,detail=f"File exceeds {settings.max_upload_mb} MB")
     validate_file_type(name, raw)
     return name, raw
 
@@ -189,7 +187,7 @@ def validate_file_type(name: str, content: bytes) -> str:
 
 # parse document
 def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocument:
-    name = read_upload_bytes(filename)
+    name = clean_filename(filename)
     extension = validate_file_type(name, content)
     if len(content) > settings.max_upload_mb*1024 *1024:
         raise HTTPException(status_code=413, detail="File too large")
@@ -197,11 +195,11 @@ def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocumen
     pages: list[Page]
 
     try:
-        if extension == ".pdf":
+        if extension ==".pdf":
             if not content.startswith(b"%PDF-"):
                 raise HTTPException(422, "File does not have valid pdf header")
             import fitz
-            with PDF_PARSE_LOCK, fitz.open(stream=content, filetype=".pdf") as pdf:
+            with PDF_PARSE_LOCK, fitz.open(stream=content, filetype="pdf") as pdf:
                 if pdf.is_encrypted:
                     raise HTTPException(422, "Password protected files are not supported.")
                 if len(pdf) > settings.max_pages:
@@ -215,23 +213,22 @@ def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocumen
                         raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
                     pages.append(Page(number, text))
         elif extension == ".docx":
-            if zipfile.is_zipfile(io.BytesIO(content)):
+            if not zipfile.is_zipfile(io.BytesIO(content)):
                 raise HTTPException(422, "The file is not a valid DOCX archive.")
             with zipfile.ZipFile(io.BytesIO(content)) as z:
                 if "word/document.xml" not in z.namelist():
                     raise HTTPException(422, "The DOCX archive is missing its document content.")
                 if sum(m.file_size for m in z.infolist()) > settings.max_upload_mb * 1024 * 1024 * 5:
                     raise HTTPException(422, "The DOCX archive exceeds the size limit after extraction.")
-                import docx2txt
-                with tempfile.TemporaryDirectory as temp:
-                    path = Path(temp) /"input.docx"
-                    path.write_bytes(content)
-                    pages = [page(1, docx2txt.process(str(path)).strip())]
+            import docx2txt
+            pages = [Page(1, docx2txt.process(io.BytesIO(content)).strip())]
         else:
             text = content.decode("utf-8-sig")
-            if "x00" in text:
+            if "\x00" in text:
                 raise HTTPException(422, "The TXT file contains binary data.")
-            pages = [page(1, text.strip())]
+            pages = [Page(1, text.strip())]
+    except HTTPException:
+        raise
     except (ValueError,RuntimeError,OSError,zipfile.BadZipFile) as exc:
         detail = f"Could not read the {extension} file. Check that it opens correctly."
         if extension == ".txt" and isinstance(exc, UnicodeError):
@@ -259,7 +256,7 @@ def chunk_pages(doc: ParsedDocument, chunk_size: int, overlap: int) -> list[dict
             end = min(start+chunk_size, len(text))
 
             if end < len(text):
-                boundary = text.rfind(" ", max(start+chunk_size//2, end))
+                boundary = text.rfind(" ", start + chunk_size // 2, end)
 
                 if boundary > start:
                     end = boundary
@@ -277,10 +274,10 @@ class DocumentingestionService:
         """Initializes DocumentIngestionService and stores its dependencies, settings, and runtime state."""
         self.settings = settings
 
-    def dataset_file(self) -> list[dict]:
+    def dataset_files(self) -> list[Path]:
         dataset_dir = self.settings.dataset_dir
 
-        if not dataset_dir.is_dir:
+        if not dataset_dir.is_dir():
             raise HTTPException(status_code=404, detail="Dataset folder is not available")
         files = sorted(path
                  for path in dataset_dir.rglob("*")
@@ -291,7 +288,7 @@ class DocumentingestionService:
                 status_code=404,
                 detail="No PDF, DOCX, or TXT files found in the dataset folder",
             )
-        if len(files) > self.setting.max_dataset_files:
+        if len(files) > self.settings.max_dataset_files:
             raise HTTPException(
                 status_code=400,
                 detail=f"Dataset contains more than {self.settings.max_dataset_files} supported files",
@@ -310,7 +307,7 @@ class DocumentingestionService:
                 stat = path.stat()
 
                 if stat.st_size > limit:
-                    entries.append(relative_path,"oversized", stat.st_size, stat.st_mtime_ns)
+                    entries.append((relative_path, "oversized", stat.st_size, stat.st_mtime_ns))
                     continue
                 with path.open("rb") as file:
                     digest = hashlib.file_digest(file, "sha256").hexdigest()
@@ -327,22 +324,22 @@ class DocumentingestionService:
             self.settings.max_dataset_pages,
             self.settings.max_dataset_extracted_chars,
         )
-        key = hashlib.sha256(json.dump([profile, entries]).encode()).hexdigest()
+        key = hashlib.sha256(json.dumps([profile, entries]).encode()).hexdigest()
         return key, documents
 
     def load_dataset(self) -> tuple[list[ParsedDocument], list[dict[str, str]], int]:
         """Parses dataset files and records any skipped files."""
         dataset_dir = self.settings.dataset_dir
-        files = self.dataset_file()
+        files = self.dataset_files()
         logger.info("found the dataset file", message="Found files in the server dataset. Reading them for indexing.", files=len(files))
 
         dataset_settings = replace(
             self.settings,
             max_upload_mb=self.settings.max_dataset_file_mb,
             max_pages = self.settings.max_dataset_pages,
-            max_dataset_extracted_chars = self.settings.max_dataset_extracted_chars
+            max_extracted_chars=self.settings.max_dataset_extracted_chars
         )
-        document: tuple[list[ParsedDocument]] = []
+        document: list[ParsedDocument] = []
         skipped: list[dict[str, str]] = []
 
         for path in files:
@@ -361,3 +358,14 @@ class DocumentingestionService:
             raise HTTPException(status_code=422, detail="Dataset files were found, but none could be proces")
 
         return document, skipped, len(files)
+
+if __name__ == "__main__":
+    import fitz
+
+    with fitz.open(r"E:\End-to-End-AI-Projects\MahaYojanaMitra\data_download_script\downloads\Education_GR_.pdf") as pdf:  # your real path
+        page = pdf[0]
+        tp = page.get_textpage_ocr(
+            language="mar+eng", dpi=300, full=True,
+            tessdata=r"C:\Program Files\Tesseract-OCR\tessdata",
+        )
+        print(page.get_text(textpage=tp))
