@@ -22,6 +22,8 @@ class Settings:
     storage_dir: Path | None = None
     dataset_dir: Path = Path(__file__).resolve().parents[2] / "documents"
     output_dir: Path = Path(__file__).resolve().parents[2] / "output"
+    tessdata_dir: Path = Path(__file__).resolve().parents[4] / "tessdata"
+    tesseract_cmd: str = ""
     llm_provider: str = "groq"
     chat_llm_provider: str | None = None
     embedding_provider: str = "huggingface"
@@ -97,6 +99,8 @@ class Settings:
             storage_dir=Path(storage_dir).resolve() if storage_dir else cls.storage_dir,
             dataset_dir=Path(os.getenv("DATASET_DIR", str(cls.dataset_dir))).resolve(),
             output_dir=Path(os.getenv("OUTPUT_DIR", str(cls.output_dir))).resolve(),
+            tessdata_dir=Path(os.getenv("TESSDATA_DIR", str(cls.tessdata_dir))).resolve(),
+            tesseract_cmd=os.getenv("TESSERACT_CMD", ""),
             llm_provider=os.getenv("LLM_PROVIDER", "").strip().lower() or default_llm,
             chat_llm_provider=(os.getenv("CHAT_LLM_PROVIDER") or "").strip().lower() or None,
             embedding_provider=os.getenv("EMBEDDING_PROVIDER", cls.embedding_provider).lower(),

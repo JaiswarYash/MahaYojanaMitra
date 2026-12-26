@@ -208,6 +208,16 @@ def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocumen
                 extracted_chars = 0
                 for number, page in enumerate(pdf, start=1):
                     text = (page.get_text("text") or "").strip()
+                    if len(text) < 50:
+                        import pytesseract
+
+                        if settings.tesseract_cmd:
+                            pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
+                        tp = page.get_textpage_ocr(
+                            language="mar+eng", dpi=300, full=True,
+                            tessdata=str(settings.tessdata_dir),
+                        )
+                        text = page.get_text("text", textpage=tp).strip()
                     extracted_chars += len(text)
                     if extracted_chars > settings.max_extracted_chars:
                         raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
@@ -318,6 +328,7 @@ class DocumentingestionService:
             documents.add((path.name, digest))
 
         profile = (
+            "ocr-mar+eng-v1",
             self.settings.chunk_size,
             self.settings.chunk_overlap,
             self.settings.max_dataset_file_mb,
@@ -345,10 +356,13 @@ class DocumentingestionService:
         for path in files:
             relative_name = path.relative_to(dataset_dir).as_posix()
             try:
-                if path.stat().st_size > self.settings.max_dataset_file_mb * 1024 * 1024:
+                limit = dataset_settings.max_upload_mb * 1024 * 1024
+                with path.open("rb") as file:
+                    content = file.read(limit + 1)
+                if len(content) > limit:
                     raise HTTPException(status_code=413,
                         detail=f"File exceeds {dataset_settings.max_upload_mb} MB",)
-                document.append(parse_bytes(path.name, path.read_bytes(), dataset_settings))
+                document.append(parse_bytes(path.name, content, dataset_settings))
             except (HTTPException, OSError) as exc:
                 detail = exc.detail if isinstance(exc, HTTPException) else "could not read the files"
                 skipped.append({"file":relative_name, "reason":str(detail)})
@@ -359,13 +373,19 @@ class DocumentingestionService:
 
         return document, skipped, len(files)
 
-if __name__ == "__main__":
-    import fitz
+# if __name__ == "__main__":
+#     import fitz
+#     import os
+#     import pytesseract
+#     from PIL import Image
+#     from dotenv import load_dotenv
 
-    with fitz.open(r"E:\End-to-End-AI-Projects\MahaYojanaMitra\data_download_script\downloads\Education_GR_.pdf") as pdf:  # your real path
-        page = pdf[0]
-        tp = page.get_textpage_ocr(
-            language="mar+eng", dpi=300, full=True,
-            tessdata=r"C:\Program Files\Tesseract-OCR\tessdata",
-        )
-        print(page.get_text(textpage=tp))
+#     load_dotenv()
+#     tesseract_cmd = os.getenv("TESSERACT_CMD")
+#     if tesseract_cmd:
+#         pytesseract.pytesseract.tesseract_cmd = tesseract_cmd
+#     td = Path(__file__).resolve().parents[4] / "tessdata"
+
+#     with fitz.open(r"E:\End-to-End-AI-Projects\MahaYojanaMitra\data_download_script\downloads\Education_GR_.pdf") as pdf:
+#         img = Image.open(io.BytesIO(pdf[0].get_pixmap(dpi=300).tobytes("png")))
+#         print(pytesseract.image_to_string(img, lang="mar+eng", config=f"--tessdata-dir {td}"))
