@@ -162,7 +162,7 @@ def clean_filename(filename: str | None) -> str:
         raise HTTPException(status_code=400, detail="filename not requried.")
     if filename != Path(filename).name or "\\" in filename or filename.startswith("."):
         raise HTTPException(status_code=400, detail="Invalid filename" )
-    if len(filename) > 150 or not re.fullmatch(r"[\w .()\-]+", filename, re.UNICODE):
+    if len(filename) > 150 or not re.fullmatch(r"[\w\u0900-\u097F .()\-]+", filename, re.UNICODE):
         raise HTTPException(status_code=400, detail="Invalid filename")
     return filename
 
