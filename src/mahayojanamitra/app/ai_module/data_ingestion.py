@@ -18,6 +18,7 @@ from structlog import get_logger
 
 from mahayojanamitra.app.utils.custom_logger import LOGGER_NAME
 from mahayojanamitra.app.config.config import Settings
+from PIL import Image
 
 SUPPORTED = {".pdf", ".docx", ".txt"}
 LOCAL_EMBEDDING_MODEL = "BAAI/bge-small-en-v1.5"
@@ -213,11 +214,11 @@ def parse_bytes(filename:str, content:bytes, settings:Settings) -> ParsedDocumen
 
                         if settings.tesseract_cmd:
                             pytesseract.pytesseract.tesseract_cmd = settings.tesseract_cmd
-                        tp = page.get_textpage_ocr(
-                            language="mar+eng", dpi=300, full=True,
-                            tessdata=str(settings.tessdata_dir),
-                        )
-                        text = page.get_text("text", textpage=tp).strip()
+                        img = Image.open(io.BytesIO(page.get_pixmap(dpi=300).tobytes("png")))
+                        text = pytesseract.image_to_string(
+                            img, lang="mar+eng",
+                            config=f"--tessdata-dir {settings.tessdata_dir}",
+                        ).strip()
                     extracted_chars += len(text)
                     if extracted_chars > settings.max_extracted_chars:
                         raise HTTPException(413, f"Extracted text exceeds {settings.max_extracted_chars:,} characters")
