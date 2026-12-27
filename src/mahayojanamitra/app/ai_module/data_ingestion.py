@@ -329,7 +329,7 @@ class DocumentingestionService:
             documents.add((path.name, digest))
 
         profile = (
-            "ocr-mar+eng-v1",
+            "ocr-pytesseract-v1",
             self.settings.chunk_size,
             self.settings.chunk_overlap,
             self.settings.max_dataset_file_mb,
